@@ -309,6 +309,13 @@
 
 .modal select { padding:8px 10px; border:1px solid #d1d7e0; border-radius:6px }
 .modal ul { margin:8px 0 0 18px }
+.batch-visibility-modal { box-sizing: border-box; width: min(420px, calc(100% - 32px)); }
+.batch-visibility-list { max-height: min(40vh, 320px); overflow-y: auto; }
+.batch-visibility-list label { display: flex; align-items: center; gap: 8px; padding: 6px 0; overflow-wrap: anywhere; }
+.batch-visibility-list input { flex: none; }
+.batch-visibility-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.batch-visibility-modal [role="alert"] { color: #b00020; }
+.calendar-actions button:disabled, .batch-visibility-actions button:disabled { opacity: 0.55; cursor: default; transform: none; }
 .batch-card ul { margin:8px 0 0 18px }
 .no-results { margin: 12px 0; color:#666; font-size:14px }
 

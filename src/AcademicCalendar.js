@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import './App.css';
 import { db, auth } from './firebase';
-import { doc, setDoc, collection, getDocs } from 'firebase/firestore';
+import { doc, setDoc, collection, getDocs, runTransaction } from 'firebase/firestore';
 import { signInAnonymously } from 'firebase/auth';
 
 function addDays(dateStr, days) {
@@ -27,13 +27,32 @@ const initialBatches = [
   { id: 2, batchName: 'Batch 2', semesters: initialSemesters.map(s => ({...s})), assignments: [] },
 ];
 
+function batchDocument(batch) {
+  return doc(db, 'batches', batch.documentId ?? `batch-${batch.id}`);
+}
+
+function batchData(batch) {
+  return {
+    id: batch.id,
+    batchName: batch.batchName,
+    type: batch.type || 'weekday',
+    semesters: batch.semesters.map(({ id, name, start, end }) => ({ id, name, start, end })),
+    assignments: batch.assignments || []
+  };
+}
+
 function ordinal(n) {
   const s = ["th","st","nd","rd"], v = n%100;
   return n + (s[(v-20)%10] || s[v] || s[0]);
 }
 
 function AcademicCalendar() {
-  const [batches, setBatches] = useState(initialBatches.map(b => ({ id: b.id, batchName: b.batchName, semesters: b.semesters.map(s => ({...s})) })));
+  const [batches, setBatches] = useState([]);
+  const [batchLoadError, setBatchLoadError] = useState(false);
+  const [batchesLoading, setBatchesLoading] = useState(true);
+  const [hiddenSelection, setHiddenSelection] = useState(null);
+  const [savingVisibility, setSavingVisibility] = useState(false);
+  const [visibilityError, setVisibilityError] = useState('');
   const [search, setSearch] = useState('');
   const [isEditing, setIsEditing] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
@@ -54,23 +73,31 @@ function AcademicCalendar() {
     let mounted = true;
     const loadBatches = async () => {
       try {
-        const q = await getDocs(collection(db, 'batches'));
+        const batchCollection = collection(db, 'batches');
+        const q = await getDocs(batchCollection).catch(async err => {
+          if (err.code !== 'permission-denied' || auth.currentUser) throw err;
+          await signInAnonymously(auth);
+          return getDocs(batchCollection);
+        });
         if (!mounted) return;
         const remote = q.docs.map(d => {
           const data = d.data() || {};
           return {
             id: data.id || (d.id.startsWith('batch-') ? parseInt(d.id.replace('batch-','')) : d.id),
+            documentId: d.id,
             batchName: data.batchName || d.id,
             type: data.type || 'weekday',
+            hidden: data.hidden === true,
             semesters: (data.semesters && Array.isArray(data.semesters) && data.semesters.length>0) ? data.semesters.map(s=>({ id:s.id, name:s.name, start:s.start||'', end:s.end||'' })) : initialSemesters.map(s=>({ ...s })),
             assignments: data.assignments || []
           };
         });
-        if (remote.length > 0) {
-          setBatches(remote);
-        }
+        setBatches(remote.length > 0 ? remote : initialBatches);
       } catch (err) {
         console.warn('Failed to load batches from Firestore', err);
+        if (mounted) setBatchLoadError(true);
+      } finally {
+        if (mounted) setBatchesLoading(false);
       }
     };
     loadBatches();
@@ -79,7 +106,7 @@ function AcademicCalendar() {
 
   // Allow changing any semester's start date. Changes cascade to subsequent semesters.
     const handleStartChange = (batchIndex, semIndex, value) => {
-    const updatedBatches = batches.map(b => ({ id: b.id, batchName: b.batchName, type: b.type || 'weekday', semesters: b.semesters.map(s => ({ ...s })) }));
+    const updatedBatches = batches.map(b => ({ ...b, semesters: b.semesters.map(s => ({ ...s })) }));
     const sems = updatedBatches[batchIndex].semesters;
     sems[semIndex].start = value || '';
     // choose offsets depending on batch type
@@ -124,15 +151,10 @@ function AcademicCalendar() {
       if (batchIndex == null) return;
       const batch = batches[batchIndex];
       if (!batch) return;
-        const payload = {
-          id: batch.id,
-          batchName: batch.batchName,
-          type: batch.type || 'weekday',
-          semesters: batch.semesters.map(s => ({ id: s.id, name: s.name, start: s.start, end: s.end })),
-          assignments: batch.assignments || []
-        };
+      const payload = batchData(batch);
+      const batchRef = batchDocument(batch);
       try {
-        await setDoc(doc(db, 'batches', `batch-${batch.id}`), payload, { merge: true });
+        await setDoc(batchRef, payload, { merge: true });
         alert('Batch dates saved');
       } catch (err) {
         console.error('Save error', err);
@@ -147,7 +169,7 @@ function AcademicCalendar() {
               batchName: batch.batchName,
               semesters: batch.semesters.map(s => ({ id: s.id, name: s.name, start: s.start, end: s.end }))
             };
-            await setDoc(doc(db, 'batches', `batch-${batch.id}`), payload, { merge: true });
+            await setDoc(batchRef, payload, { merge: true });
             alert('Batch dates saved (after anonymous sign-in)');
             return;
           } catch (err2) {
@@ -185,6 +207,56 @@ function AcademicCalendar() {
     };
 
     const resetAll = () => setBatches(initialBatches.map(b => ({ id: b.id, batchName: b.batchName, semesters: b.semesters.map(s => ({ ...s })) })));
+
+    const openVisibilityModal = () => {
+      if (!isEditing || batchesLoading || batchLoadError) return;
+      setVisibilityError('');
+      setHiddenSelection(new Set(batches.filter(batch => batch.hidden).map(batch => batch.id)));
+    };
+
+    const visibilityChanges = hiddenSelection === null ? [] : batches.filter(
+      batch => hiddenSelection.has(batch.id) !== (batch.hidden === true)
+    );
+
+    const saveVisibility = async () => {
+      if (!isEditing || savingVisibility || visibilityChanges.length === 0) return;
+      setSavingVisibility(true);
+      setVisibilityError('');
+
+      const changes = new Map(visibilityChanges.map(batch => [batch.id, hiddenSelection.has(batch.id)]));
+      // Keep the default batches available after the first batch documents are created.
+      const affectedBatches = batches.filter(batch => changes.has(batch.id) || (
+        !batch.documentId && initialBatches.some(initial => initial.id === batch.id)
+      ));
+
+      try {
+        await runTransaction(db, async transaction => {
+          const refs = affectedBatches.map(batchDocument);
+          const snapshots = await Promise.all(refs.map(ref => transaction.get(ref)));
+
+          affectedBatches.forEach((batch, index) => {
+            const changed = changes.has(batch.id);
+            if (snapshots[index].exists()) {
+              if (changed) transaction.update(refs[index], { hidden: changes.get(batch.id) });
+            } else {
+              if (batch.documentId) throw new Error('Batch no longer exists');
+              transaction.set(refs[index], { ...batchData(batch), hidden: changes.get(batch.id) ?? false });
+            }
+          });
+        });
+
+        const documentIds = new Map(affectedBatches.map(batch => [batch.id, batchDocument(batch).id]));
+        setBatches(current => current.map(batch => documentIds.has(batch.id)
+          ? { ...batch, documentId: documentIds.get(batch.id), hidden: changes.get(batch.id) ?? batch.hidden }
+          : batch));
+        setHiddenSelection(null);
+      } catch (err) {
+        console.error('Failed to save batch visibility', err);
+        setVisibilityError('Could not save batch visibility. Please try again.');
+      } finally {
+        setSavingVisibility(false);
+      }
+    };
 
     function formatToDDMMYYYY(dateStr) {
       if (!dateStr) return '';
@@ -238,7 +310,7 @@ function AcademicCalendar() {
 
     const saveAssignment = () => {
       if (assignBatchIndex == null || !selectedSubject) return;
-      const updated = batches.map(b => ({ id: b.id, batchName: b.batchName, semesters: b.semesters.map(s=>({...s})), assignments: b.assignments ? [...b.assignments] : [] }));
+      const updated = batches.map(b => ({ ...b, assignments: [...(b.assignments || [])] }));
       // find semester for subject
       let semIndex = -1;
       for (let i=0;i<modulesBySemester.length;i++){
@@ -289,7 +361,7 @@ function AcademicCalendar() {
       }
     };
 
-    const visibleBatches = batches.filter(b => b.batchName.toLowerCase().includes(search.trim().toLowerCase()));
+    const visibleBatches = batches.filter(b => !b.hidden && b.batchName.toLowerCase().includes(search.trim().toLowerCase()));
 
   return (
     <div className="calendar-wrap">
@@ -298,8 +370,9 @@ function AcademicCalendar() {
         <div style={{display:'flex', gap:8}}>
           {isEditing ? (
             <>
-              <button onClick={() => setBatchTypeModalOpen(true)} className="small-btn">Add Batch</button>
-              <button className="small-btn" onClick={() => setIsEditing(false)}>Lock</button>
+              <button onClick={() => setBatchTypeModalOpen(true)} className="small-btn" disabled={batchesLoading}>Add Batch</button>
+              <button onClick={openVisibilityModal} className="small-btn" disabled={batchesLoading || batchLoadError}>Hide</button>
+              <button className="small-btn" disabled={savingVisibility} onClick={() => { setHiddenSelection(null); setIsEditing(false); }}>Lock</button>
             </>
           ) : (
             <button className="small-btn" onClick={() => { setModalOpen(true); setAuthUser(''); setAuthPass(''); setAuthError(''); }}>Edit</button>
@@ -334,7 +407,7 @@ function AcademicCalendar() {
                           if (!isEditing) return;
                           const realIndex = batches.findIndex(b => b.id === batch.id);
                           if (realIndex === -1) return;
-                          const updated = batches.map(b => ({ id: b.id, batchName: b.batchName, semesters: b.semesters.map(s=>({...s})), assignments: b.assignments ? [...b.assignments] : [] }));
+                          const updated = batches.map(b => ({ ...b }));
                           updated[realIndex].batchName = e.target.value;
                           setBatches(updated);
                         }}
@@ -419,8 +492,48 @@ function AcademicCalendar() {
           </div>
         ))}
       </div>
-      {visibleBatches.length === 0 && (
+      {batchesLoading && <div className="no-results" role="status">Loading batches…</div>}
+      {batchLoadError && <div className="no-results" role="alert">Could not load batches. Refresh to try again.</div>}
+      {!batchesLoading && !batchLoadError && visibleBatches.length === 0 && (
         <div className="no-results">No batches found</div>
+      )}
+
+      {isEditing && hiddenSelection !== null && (
+        <div className="modal-overlay">
+          <div className="modal batch-visibility-modal" role="dialog" aria-modal="true" aria-labelledby="batch-visibility-title">
+            <h3 id="batch-visibility-title">Hide batches</h3>
+            <p>Check completed batches to hide them from the homepage. Uncheck a hidden batch to show it again.</p>
+            <div className="batch-visibility-list">
+              {batches.map(batch => (
+                <label key={batch.id}>
+                  <input
+                    type="checkbox"
+                    checked={hiddenSelection.has(batch.id)}
+                    disabled={savingVisibility}
+                    onChange={event => {
+                      const { checked } = event.target;
+                      setHiddenSelection(previous => {
+                        const selection = new Set(previous);
+                        if (checked) selection.add(batch.id);
+                        else selection.delete(batch.id);
+                        return selection;
+                      });
+                    }}
+                  />
+                  {batch.batchName}
+                </label>
+              ))}
+              {batches.length === 0 && <p>No batches to hide.</p>}
+            </div>
+            {visibilityError && <p role="alert">{visibilityError}</p>}
+            <div className="batch-visibility-actions">
+              <button className="small-btn" disabled={savingVisibility} onClick={() => setHiddenSelection(null)}>Cancel</button>
+              <button className="small-btn" disabled={savingVisibility || visibilityChanges.length === 0} onClick={saveVisibility}>
+                {savingVisibility ? 'Saving…' : visibilityChanges.length > 0 && visibilityChanges.every(batch => !hiddenSelection.has(batch.id)) ? 'Show' : 'Hide'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {assignModalOpen && (
