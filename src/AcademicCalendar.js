@@ -198,16 +198,30 @@ function AcademicCalendar() {
     // modules mapping by semester index (0-based)
     const modulesBySemester = [
       [
-        'Programming', 'Networking', 'Professional Practice', 'Database Design and Development'
+        'Programming', 'Networking', 'Professional Practice', 'Database Design and Development',
+        'Innovation & Digital Transformation'
       ],
       [
-        'Security', 'Planning A Computing Project', 'Software Development Lifecycles', 'Computing Systems Architecture', 'Web Design and Development', 'Maths for Computing'
+        'Security', 'Planning A Computing Project', 'Software Development Lifecycles', 'Computing Systems Architecture', 'Web Design and Development', 'Maths for Computing',
+        'Networking in the Cloud',
+        'Big Data & Visualisation',
+        'Cyber Security',
+        'Data Analytics'
       ],
       [
-        'Computing Research Project - Proposal', 'Business Process Support', 'Transport Network Design', 'Cloud Computing', 'Systems Analysis and Design', 'User Experience and Interface Design'
+        'Computing Research Project - Proposal', 'Business Process Support', 'Transport Network Design', 'Cloud Computing', 'Systems Analysis and Design', 'User Experience and Interface Design',
+        'Business Intelligence',
+        'Work-based Learning in the Digital Economy'
       ],
       [
-        'Discrete Maths', 'Data Structures and Algorithms', 'Applied Programming and Design Principles', 'Network Security', 'Internet of Things', 'Emerging Technologies', 'Computing Research Project - Final Report'
+        'Discrete Maths', 'Data Structures and Algorithms', 'Applied Programming and Design Principles', 'Network Security', 'Internet of Things', 'Emerging Technologies', 'Computing Research Project - Final Report',
+        'Digital Sustainability',
+        'Applied Security in the Cloud',
+        'Applied Cryptography in the Cloud',
+        'Information Security Management in the Cloud',
+        'Business Information Technology Systems',
+        'Risk Analysis & Systems Testing',
+        'Applied Analytical Models'
       ]
     ];
 
